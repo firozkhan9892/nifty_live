@@ -12,7 +12,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 from telegram.request import HTTPXRequest
 from config import Config
 
-# Override DNS for api.telegram.org (HF Spaces cannot resolve it)
+# Override DNS for api.telegram.org (some hosting providers cannot resolve it)
 _orig_getaddrinfo = socket.getaddrinfo
 def _patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     if host == "api.telegram.org":
@@ -719,9 +719,33 @@ async def scheduler(app):
             logger.error(f"Scheduler: {e}")
             await asyncio.sleep(30)
 
+def _run_health_server():
+    """Start FastAPI health server on 0.0.0.0:PORT (deployment healthcheck)."""
+    try:
+        from fastapi import FastAPI
+        import uvicorn
+        health_app = FastAPI()
+
+        @health_app.get("/")
+        async def root():
+            return {"status": "ok", "service": "nifty-predictor"}
+
+        @health_app.get("/health")
+        async def health():
+            return {"status": "ok", "service": "nifty-predictor"}
+
+        port = int(os.environ.get("PORT", "8080"))
+        uvicorn.run(health_app, host="0.0.0.0", port=port, log_level="warning")
+    except Exception as e:
+        logger.warning(f"Health server failed to start: {e}")
+
+
 async def main():
     global model
     logger.info("Starting Nifty Predictor Bot...")
+
+    import threading
+    threading.Thread(target=_run_health_server, daemon=True).start()
 
     model = load_model(config.MODEL_PATH)
     if model is None:
