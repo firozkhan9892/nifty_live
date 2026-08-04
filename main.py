@@ -1,17 +1,39 @@
 import asyncio
 import json
 import os
+import csv
 import logging
+import socket
+from functools import partial
 from datetime import datetime, timezone, timedelta
 
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
-
+from telegram.request import HTTPXRequest
 from config import Config
+
+# Override DNS for api.telegram.org (HF Spaces cannot resolve it)
+_orig_getaddrinfo = socket.getaddrinfo
+def _patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    if host == "api.telegram.org":
+        return _orig_getaddrinfo("149.154.166.110", port, family, type, proto, flags)
+    return _orig_getaddrinfo(host, port, family, type, proto, flags)
+socket.getaddrinfo = _patched_getaddrinfo
+
 from angel import AngelClient
 from features import compute_features, features_to_array
 from signals import compute_indicator_signals, compute_bias_score, combine_ml_and_indicators
-from model import load_model, predict_next, save_model
+from model import load_model, predict_next, save_model, HybridModel
+from deep_model import load_lstm
+from options_data import compute_options_bias
+from regime import detect_regime, regime_to_strategy
+from multitf import get_multi_tf_alignment
+from signals import combine_with_regime_and_tf, hybrid_ml_first
+from event_filter import get_upcoming_events, apply_event_filter
+try:
+    from whatsapp_web import send_signal as wa_send, init_driver as wa_init, close as wa_close
+except ImportError:
+    wa_send = wa_init = wa_close = None
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -21,6 +43,8 @@ IST = timezone(timedelta(hours=5, minutes=30))
 config = Config()
 angel = AngelClient(config)
 model = None
+hybrid_model = None
+use_whatsapp = bool(config.WA_TO)
 
 def is_market_hours():
     now = datetime.now(IST)
@@ -29,12 +53,171 @@ def is_market_hours():
     minutes = now.hour * 60 + now.minute
     return 555 <= minutes <= 931
 
+def get_trade_grade(score):
+    if score >= 95:
+        return "\u2b50", "Elite", "100%"
+    elif score >= 90:
+        return "\U0001f7e2", "A+", "100%"
+    elif score >= 85:
+        return "\U0001f7e2", "A", "75%"
+    elif score >= 75:
+        return "\U0001f7e1", "B", "50%"
+    elif score >= 65:
+        return "\U0001f7e0", "C", "25%"
+    else:
+        return "\U0001f534", "D", "No Trade"
+
+def _compute_rating(final_dir, final_conf, ml_conf, bias, options_bias, regime_info, regime_details, tf_info, feat):
+    scores = {}
+    reasons = []
+
+    # 1. ML Confidence (30 pts)
+    ml_score = min(ml_conf, 100) * 0.30
+    scores["ML Confidence"] = ml_score
+    if ml_conf >= 85:
+        reasons.append("✅ ML Strong")
+    elif ml_conf >= 70:
+        reasons.append("✅ ML Decent")
+    else:
+        reasons.append("⚠️ ML Weak")
+
+    # 2. Trend Alignment (20 pts)
+    trend_score = 0
+    tf_align = tf_info.get("alignment", "neutral") if tf_info else "neutral"
+    tf_str = tf_info.get("strength", 0) if tf_info else 0
+    ml_dir_str = "up" if final_dir == 1 else "down"
+    reg_trend = regime_info if regime_info else "sideways"
+    if reg_trend == "trending_up" or reg_trend == "trending":
+        trend_score += 10
+        reasons.append("✅ Trend Confirmed")
+    elif reg_trend == "sideways":
+        trend_score += 3
+        reasons.append("⚠️ Sideways Market")
+    elif reg_trend == "volatile":
+        trend_score += 5
+        reasons.append("⚠️ Volatile")
+    else:
+        trend_score += 5
+        reasons.append("✅ Trend Detected")
+    if ml_dir_str == tf_align or (ml_dir_str == "up" and tf_align == "bullish") or (ml_dir_str == "down" and tf_align == "bearish"):
+        trend_score += 10
+    elif tf_align in ("mixed", "neutral"):
+        trend_score += 5
+        reasons.append("⚠️ Mixed TF Signals")
+    else:
+        trend_score += 2
+        reasons.append("⚠️ TF Conflict")
+    scores["Trend"] = trend_score
+
+    # 3. Volume Confirmation (15 pts)
+    vol_ratio = feat.get("vol_sma20_ratio", 1)
+    vol_spike = feat.get("vol_spike", 0)
+    vol_score = 0
+    if vol_spike:
+        vol_score += 10
+        reasons.append("✅ Volume Above Average")
+    elif vol_ratio >= 1.2:
+        vol_score += 7
+        reasons.append("✅ Volume Above Average")
+    elif vol_ratio >= 0.8:
+        vol_score += 4
+        reasons.append("✅ Volume Normal")
+    else:
+        vol_score += 1
+        reasons.append("⚠️ Low Volume")
+    obv_trend = feat.get("obv_trend", 0)
+    if (final_dir == 1 and obv_trend > 0) or (final_dir == 0 and obv_trend < 0):
+        vol_score += 5
+        reasons.append("✅ OBV Confirms")
+    elif obv_trend != 0:
+        vol_score += 2
+    scores["Volume"] = min(vol_score, 15)
+
+    # 4. Options Bias (15 pts)
+    obs = options_bias if options_bias else 0
+    opt_score = abs(obs) * 50
+    if obs > 0.05 and final_dir == 1:
+        reasons.append("✅ Options Bullish")
+        opt_score = max(opt_score, 10)
+    elif obs < -0.05 and final_dir == 0:
+        reasons.append("✅ Options Bearish")
+        opt_score = max(opt_score, 10)
+    elif abs(obs) <= 0.05:
+        reasons.append("⚪ Options Neutral")
+        opt_score = 5
+    else:
+        reasons.append("⚠️ Options Conflict")
+        opt_score = 2
+    scores["Options"] = min(opt_score, 15)
+
+    # 5. Regime Quality (10 pts)
+    reg_score = 0
+    if reg_trend in ("trending_up", "trending"):
+        reg_score = 10
+    elif reg_trend == "trending_down":
+        reg_score = 7
+    elif reg_trend == "sideways":
+        reg_score = 3
+        if reasons and reasons[-1] == "":
+            pass
+    elif reg_trend == "volatile":
+        reg_score = 4
+    else:
+        reg_score = 5
+    scores["Regime"] = reg_score
+
+    # 6. Technical Quality (10 pts)
+    tech_score = 0
+    ema_bullish = feat.get("ema_bullish", 0)
+    macd_bullish = feat.get("macd_bullish", 0)
+    rsi = feat.get("rsi_14", 50)
+    if (final_dir == 1 and ema_bullish) or (final_dir == 0 and not ema_bullish):
+        tech_score += 3
+    if (final_dir == 1 and macd_bullish) or (final_dir == 0 and not macd_bullish):
+        tech_score += 3
+    if (final_dir == 1 and 40 <= rsi <= 60) or (final_dir == 0 and 40 <= rsi <= 60):
+        tech_score += 2
+    elif (final_dir == 1 and rsi > 60) or (final_dir == 0 and rsi < 40):
+        tech_score += 1
+    bb_pct = feat.get("bb_pct", 0.5)
+    if 0.2 <= bb_pct <= 0.8:
+        tech_score += 2
+    scores["Technical"] = min(tech_score, 10)
+
+    total = sum(scores.values())
+    total = min(max(total, 0), 100)
+
+    rating = "D"
+    if total >= 90:
+        rating = "A+"
+    elif total >= 85:
+        rating = "A"
+    elif total >= 75:
+        rating = "B"
+    elif total >= 65:
+        rating = "C"
+
+    rating_emoji = {"A+": "\U0001f7e2", "A": "\U0001f7e2", "B": "\U0001f7e1", "C": "\U0001f7e0", "D": "\U0001f534"}
+    emoji = rating_emoji.get(rating, "\u26ab")
+
+    unique_reasons = []
+    seen = set()
+    for r in reasons:
+        if r not in seen:
+            unique_reasons.append(r)
+            seen.add(r)
+
+    return total, rating, emoji, unique_reasons
+
 def generate_signal():
-    global model
-    if model is None:
-        model = load_model(config.MODEL_PATH)
-        if model is None:
+    global model, hybrid_model
+    if hybrid_model is None:
+        xgb = load_model(config.MODEL_PATH)
+        lstm = load_lstm(config.LSTM_MODEL_PATH)
+        if xgb is None:
             return None
+        hybrid_model = HybridModel(xgb_model=xgb, lstm_model=lstm, xgb_weight=config.XGB_WEIGHT)
+        model = xgb
     try:
         df = angel.get_nifty_candles(config.HISTORICAL_CANDLES)
         if df is None or len(df) < 55:
@@ -56,27 +239,89 @@ def generate_signal():
 
         feat = compute_features(df)
         arr = features_to_array(feat)
-        ml_dir, ml_conf = predict_next(model, arr)
+        ml_dir, ml_conf = hybrid_model.predict(df, arr)
         ind = compute_indicator_signals(df)
         bias = compute_bias_score(ind)
-        final_dir, final_conf = combine_ml_and_indicators(ml_dir, ml_conf, bias)
         ltp = angel.get_ltp() if angel.logged_in else None
         if ltp is None and df is not None:
             ltp = round(float(df["close"].iloc[-1]), 2)
+        options_bias = compute_options_bias(ltp)
+        regime_info, dir_score, regime_details = detect_regime(df)
+        tf_info = get_multi_tf_alignment()
+        final_dir, final_conf, source = hybrid_ml_first(
+            ml_dir, ml_conf, bias, options_bias, regime_details, tf_info
+        )
+        if final_dir == 2:
+            final_dir = ml_dir
+            final_conf = ml_conf
+
+        atr_ratio = feat.get("atr_ratio", 0.004)
+        sl_mult = 1.5 if regime_info in ("trending",) else 2.0
+        tp_mult = 3.0 if regime_info in ("trending",) else 2.5
+        sl_pct = max(atr_ratio * sl_mult, 0.003)
+        tp_pct = max(atr_ratio * tp_mult, 0.005)
+        entry = ltp
+        if final_dir == 1:
+            sl = round(entry * (1 - sl_pct), 2)
+            target = round(entry * (1 + tp_pct), 2)
+        else:
+            sl = round(entry * (1 + sl_pct), 2)
+            target = round(entry * (1 - tp_pct), 2)
 
         now = datetime.now(IST)
         labels = {0: ("DOWN", "\u2b07", "\U0001f534"), 1: ("UP", "\U0001f53c", "\U0001f7e2")}
         dl, arrw, emj = labels.get(final_dir, ("NEUTRAL", "\u27a1\ufe0f", "\u26aa"))
 
+        now_ist = now
+        trade_start = now_ist.replace(hour=9, minute=45, second=0, microsecond=0)
+        trade_end = now_ist.replace(hour=14, minute=30, second=0, microsecond=0)
+        in_window = trade_start <= now_ist <= trade_end
+
+        if final_conf >= 85 and in_window:
+            decision = "TRADE"
+        elif final_conf >= 65 and in_window:
+            decision = "WATCH"
+        else:
+            decision = "SKIP"
+
+        events = get_upcoming_events(now, lookahead_days=3)
+        adj_conf, event_reasons = apply_event_filter(final_conf, events)
+        if adj_conf < final_conf:
+            final_conf = adj_conf
+            if final_conf >= 85 and in_window:
+                decision = "TRADE"
+            elif final_conf >= 65 and in_window:
+                decision = "WATCH"
+            else:
+                decision = "SKIP"
+
+        rr = round(abs(target - entry) / abs(sl - entry), 2) if abs(sl - entry) > 0 else 0
+        grade_emoji, grade_label, position_size = get_trade_grade(final_conf)
+
+        rating_score, rating_label, rating_emoji, reasons = _compute_rating(
+            final_dir, final_conf, ml_conf, bias, options_bias,
+            regime_info, regime_details, tf_info, feat
+        )
         result = {
             "direction": dl, "direction_code": final_dir,
             "confidence": round(final_conf, 1), "ltp": ltp,
+            "entry": entry, "sl": sl, "target": target,
+            "rr": rr,
+            "grade_emoji": grade_emoji, "grade_label": grade_label, "position_size": position_size,
+            "potential_dir": f"Potential {dl}" if decision in ("WATCH", "SKIP") else dl,
             "ml_direction": "UP" if ml_dir else "DOWN",
             "ml_confidence": round(ml_conf, 1), "bias_score": round(bias, 3),
-            "time": now.strftime("%I:%M %p"), "arrow": arrw, "emoji": emj
+            "options_bias": round(options_bias, 3),
+            "time": now.strftime("%I:%M %p"), "arrow": arrw, "emoji": emj,
+            "decision": decision,
+            "rating_score": round(rating_score, 1),
+            "rating_label": rating_label,
+            "rating_emoji": rating_emoji,
+            "reasons": reasons + event_reasons,
+            "events": events,
         }
         _save_prediction(result)
-        logger.info(f"Signal: {dl} ({final_conf:.1f}%)")
+        logger.info(f"Signal: {dl} ({final_conf:.1f}%) | SL: {sl} Target: {target}")
         return result
     except Exception as e:
         logger.error(f"Signal: {e}")
@@ -122,13 +367,17 @@ async def next_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result and result["confidence"] >= 60:
         signal = "BUY" if result["direction"] == "UP" else "SELL"
         msg = (
-            f"{result['arrow']} *Nifty 30min Signal*\n\n"
-            f"Action: *{signal}*\n"
+            f"*Nifty 30min Signal*\n"
+            f"Action: {signal}\n"
             f"Confidence: {result['confidence']:.0f}%\n"
             f"Nifty: {result['ltp']}\n"
             f"Time: {result['time']} IST"
         )
-        await update.message.reply_text(msg, parse_mode="Markdown")
+        try:
+            await update.message.reply_text(msg, parse_mode="Markdown")
+        except:
+            if use_whatsapp:
+                await asyncio.to_thread(wa_send, config, msg)
     elif result:
         await update.message.reply_text(f"Signal weak (confidence: {result['confidence']:.0f}%). Isse skip karein.")
     else:
@@ -167,12 +416,145 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     market = "Open" if is_market_hours() else "Closed"
     await update.message.reply_text(f"Model: {m}\nMarket: {market}\nTime: {now.strftime('%I:%M %p')} IST")
 
+async def send_signal_msg(app, text):
+    if config.EMERGENCY_KILL:
+        logger.info(f"EMERGENCY_KILL active — message blocked: {text.split(chr(10))[0]}")
+        return
+    if use_whatsapp:
+        await asyncio.to_thread(wa_send, config, text)
+    elif app is not None:
+        try:
+            await app.bot.send_message(chat_id=config.TELEGRAM_CHAT_ID, text=text)
+        except Exception as e:
+            logger.warning(f"Telegram send failed: {e}")
+
+_last_state = None
+_trade_closed_flag = False
+_SAFETY_LOCK_PATH = os.path.join(os.path.dirname(__file__), "safety_lock.json")
+_JOURNAL_CSV = os.path.join(os.path.dirname(__file__), "trade_journal.csv")
+_summary_sent_today = False
+
+def _init_journal_csv():
+    if not os.path.exists(_JOURNAL_CSV):
+        with open(_JOURNAL_CSV, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["date", "time", "signal", "entry", "sl", "target", "confidence", "result", "pnl", "reason"])
+
+def _append_journal(row):
+    _init_journal_csv()
+    with open(_JOURNAL_CSV, "a", newline="") as f:
+        w = csv.writer(f)
+        w.writerow([
+            row.get("date", ""), row.get("time", ""),
+            row.get("signal", ""), row.get("entry", ""),
+            row.get("sl", ""), row.get("target", ""),
+            row.get("confidence", ""), row.get("result", ""),
+            row.get("pnl", ""), row.get("reason", ""),
+        ])
+
+def _load_safety_lock():
+    if os.path.exists(_SAFETY_LOCK_PATH):
+        try:
+            return json.load(open(_SAFETY_LOCK_PATH))
+        except Exception:
+            pass
+    return {"date": "", "trade_count": 0, "locked": False, "lock_reason": ""}
+
+def _save_safety_lock(data):
+    with open(_SAFETY_LOCK_PATH, "w") as f:
+        json.dump(data, f, indent=2)
+
+def _check_safety_lock():
+    lock = _load_safety_lock()
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    if lock.get("date") != today:
+        lock = {"date": today, "trade_count": 0, "locked": False, "lock_reason": ""}
+        _save_safety_lock(lock)
+    return lock
+
+def _increment_trade_count():
+    lock = _load_safety_lock()
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    if lock.get("date") != today:
+        lock = {"date": today, "trade_count": 0, "locked": False, "lock_reason": ""}
+    lock["trade_count"] += 1
+    _save_safety_lock(lock)
+    return lock["trade_count"]
+
+def _apply_daily_pnl_lock():
+    lock = _load_safety_lock()
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    if lock.get("date") != today:
+        lock = {"date": today, "trade_count": 0, "locked": False, "lock_reason": ""}
+    try:
+        from papertrade import PaperTrader
+        pt = PaperTrader()
+        s = pt.daily_summary()
+        day_pnl = s.get("day_pnl", 0)
+        if day_pnl <= config.DAILY_LOSS_LIMIT and not lock.get("locked"):
+            lock["locked"] = True
+            lock["lock_reason"] = f"Daily loss limit hit ({day_pnl:+.2f}% <= {config.DAILY_LOSS_LIMIT:+.2f}%)"
+            logger.warning(lock["lock_reason"])
+            _save_safety_lock(lock)
+        elif day_pnl >= config.DAILY_PROFIT_TARGET and not lock.get("locked"):
+            lock["locked"] = True
+            lock["lock_reason"] = f"Daily profit target hit ({day_pnl:+.2f}% >= {config.DAILY_PROFIT_TARGET:+.2f}%)"
+            logger.warning(lock["lock_reason"])
+            _save_safety_lock(lock)
+    except Exception as e:
+        logger.debug(f"P&L lock check: {e}")
+
+def _daily_summary_text():
+    try:
+        from papertrade import PaperTrader
+        pt = PaperTrader()
+        s = pt.daily_summary()
+        today = s.get("day", "")
+        trades = s.get("closed_today", 0)
+        wins = s.get("wins", 0)
+        losses = s.get("losses", 0)
+        pnl = s.get("day_pnl", 0)
+        best = worst = None
+        for t in pt.positions.get("closed", []):
+            if t.get("open_date") == today:
+                p = t.get("pnl_pct", 0)
+                if best is None or p > best: best = p
+                if worst is None or p < worst: worst = p
+        lines = [
+            f"\U0001f4c5 *Daily Summary — {today}*",
+            f"",
+            f"Trades: {trades}",
+            f"Wins: {wins} | Losses: {losses}",
+            f"Net P&L: {pnl:+.2f}%",
+            f"Best Trade: {best:+.2f}%" if best is not None else "Best Trade: N/A",
+            f"Worst Trade: {worst:+.2f}%" if worst is not None else "Worst Trade: N/A",
+        ]
+        return "\n".join(lines)
+    except Exception as e:
+        logger.debug(f"Daily summary: {e}")
+        return None
+
+def _state_hash(r):
+    bracket = round(r["confidence"] / 5) * 5
+    return f"{r['decision']}|{r['direction']}|{bracket}|{r.get('entry',0):.1f}|{r.get('sl',0):.1f}|{r.get('target',0):.1f}"
+
 async def scheduler(app):
     await asyncio.sleep(15)
+    global _last_state, _trade_closed_flag, _summary_sent_today
     while True:
         try:
             if not is_market_hours():
+                if not _summary_sent_today and datetime.now(IST).weekday() < 5:
+                    now = datetime.now(IST)
+                    if now.hour >= 15 or (now.hour == 14 and now.minute >= 45):
+                        summary = _daily_summary_text()
+                        if summary:
+                            await send_signal_msg(app, summary)
+                            logger.info("Daily summary sent")
+                        _summary_sent_today = True
                 await asyncio.sleep(120)
+                if datetime.now(IST).hour < 9:
+                    _summary_sent_today = False
                 continue
             now = datetime.now(IST)
             minutes = now.hour * 60 + now.minute
@@ -187,21 +569,152 @@ async def scheduler(app):
                 await asyncio.sleep(sleep_sec)
             if not is_market_hours():
                 continue
+
+            today = datetime.now(IST).strftime("%Y-%m-%d")
+
+            # --- Check pending trades for SL/Target hit ---
+            try:
+                from validation import validate_pending_trades
+                resolved = validate_pending_trades()
+                if resolved:
+                    _trade_closed_flag = True
+                    _apply_daily_pnl_lock()
+                    for vr in resolved:
+                        tag = vr.get("display", "TARGET HIT" if vr.get("status") == "correct" else "SL HIT")
+                        emoji = "✅" if vr.get("status") == "correct" else "❌"
+                        reason = vr.get("reason", "")
+                        msg = (
+                            f"{emoji} *Trade #{vr['id']} RESULT*\n"
+                            f"Direction: {vr['direction']}\n"
+                            f"Entry: {vr['entry']} \u2192 Exit: {vr['exit']}\n"
+                            f"P&L: {vr.get('pnl', 0):+.2f}%\n"
+                            f"Result: {tag}\n"
+                            f"Reason: {reason}"
+                        )
+                        await send_signal_msg(app, msg)
+                        _append_journal({
+                            "date": today,
+                            "time": datetime.now(IST).strftime("%H:%M"),
+                            "signal": vr.get("direction", ""),
+                            "entry": vr.get("entry", ""),
+                            "sl": "", "target": "",
+                            "confidence": "",
+                            "result": tag,
+                            "pnl": f"{vr.get('pnl', 0):+.2f}%",
+                            "reason": reason,
+                        })
+            except Exception as e:
+                logger.warning(f"Validation check: {e}")
+
+            # --- Signal generation ---
             result = await asyncio.to_thread(generate_signal)
-            if result and result["direction_code"] != 2 and result["confidence"] >= 60:
+            if result and result["direction_code"] != 2:
                 signal = "BUY" if result["direction"] == "UP" else "SELL"
-                msg = (
-                    f"{result['arrow']} *Nifty 30min Signal*\n\n"
-                    f"Action: *{signal}*\n"
-                    f"Confidence: {result['confidence']:.0f}%\n"
-                    f"Nifty: {result['ltp']}\n"
-                    f"Time: {result['time']} IST"
-                )
-                await app.bot.send_message(
-                    chat_id=config.TELEGRAM_CHAT_ID, text=msg, parse_mode="Markdown"
-                )
-            elif result and result["confidence"] < 60:
-                logger.info(f"Signal skipped (low confidence: {result['confidence']:.1f}%)")
+                conf = result["confidence"]
+                decision = result.get("decision", "SKIP")
+                log_msg = f"Signal: {signal} | Conf: {conf:.1f}% | Decision: {decision} | LTP: {result['ltp']}"
+                logger.info(log_msg)
+
+                new_state = _state_hash(result)
+                direction_changed = _last_state is not None and result["direction"] != _last_state.split("|")[1]
+                state_changed = new_state != _last_state
+
+                should_send = False
+                if _last_state is None:
+                    should_send = True
+                elif direction_changed:
+                    should_send = True
+                elif _trade_closed_flag and decision == "TRADE":
+                    should_send = True
+                elif state_changed:
+                    should_send = True
+
+                # --- Daily safety lock check (only blocks TRADE) ---
+                lock = _check_safety_lock()
+                if should_send and decision == "TRADE":
+                    if lock.get("locked"):
+                        logger.info(f"Safety lock active: {lock.get('lock_reason')} — TRADE READY blocked")
+                        should_send = False
+                    elif lock.get("trade_count", 0) >= config.MAX_DAILY_TRADES:
+                        logger.info(f"Max daily trades ({config.MAX_DAILY_TRADES}) reached — blocking TRADE READY")
+                        lock["locked"] = True
+                        lock["lock_reason"] = f"Max {config.MAX_DAILY_TRADES} trades/day reached"
+                        _save_safety_lock(lock)
+                        should_send = False
+
+                if should_send:
+                    if direction_changed and _last_state is not None:
+                        old_dir = _last_state.split("|")[1]
+                        change_msg = (
+                            f"\U0001f500 *Signal Change Alert*\n"
+                            f"{old_dir} \u2192 {signal}\n"
+                            f"Confidence: {conf:.0f}%\n"
+                            f"Nifty: {result['ltp']}\n"
+                            f"Time: {result['time']} IST"
+                        )
+                        await send_signal_msg(app, change_msg)
+                        logger.info(f"Signal changed: {old_dir} -> {signal}")
+
+                    ge = result.get("grade_emoji", "")
+                    gl = result.get("grade_label", "")
+                    ps = result.get("position_size", "")
+
+                    if decision == "TRADE":
+                        _increment_trade_count()
+                        _rr = result.get("rr", 0)
+                        msg = (
+                            f"\U0001f680 *NIFTY TRADE READY*\n\n"
+                            f"{signal} @ {result['entry']}\n\n"
+                            f"\u2b50 Score: {conf:.1f}%\n"
+                            f"{ge} Grade: {gl}\n"
+                            f"\U0001f4c8 Position Size: {ps}\n\n"
+                            f"\U0001f3af Target: {result['target']}\n"
+                            f"\U0001f6d1 Stop Loss: {result['sl']}\n"
+                            f"\u2696\ufe0f Risk:Reward: 1:{_rr}\n\n"
+                            f"\u2705 Decision: TRADE"
+                        )
+                        await send_signal_msg(app, msg)
+                        lock = _check_safety_lock()
+                        logger.info(f"Trade #{lock.get('trade_count', 0)}/{config.MAX_DAILY_TRADES} sent")
+                        _append_journal({
+                            "date": today,
+                            "time": result.get("time", ""),
+                            "signal": signal,
+                            "entry": result.get("entry", ""),
+                            "sl": result.get("sl", ""),
+                            "target": result.get("target", ""),
+                            "confidence": f"{conf:.0f}%",
+                            "result": "TRADE READY",
+                            "pnl": "", "reason": "",
+                        })
+
+                    elif decision == "WATCH":
+                        potential = result.get("potential_dir", f"Potential {signal}")
+                        msg = (
+                            f"\U0001f7e1 *NIFTY WATCH*\n\n"
+                            f"{potential}\n\n"
+                            f"\u2b50 Score: {conf:.1f}%\n"
+                            f"{ge} Grade: {gl}\n\n"
+                            f"\u23f3 Reason: Waiting for confirmation\n\n"
+                            f"\u2705 Decision: WATCH"
+                        )
+                        await send_signal_msg(app, msg)
+
+                    else:
+                        msg = (
+                            f"\u23ed\ufe0f *NIFTY SKIP*\n\n"
+                            f"Price: {result['ltp']}\n"
+                            f"\u2b50 Score: {conf:.1f}%\n"
+                            f"{ge} Grade: {gl}\n\n"
+                            f"Reason: Low confidence\n\n"
+                            f"Decision: SKIP"
+                        )
+                        await send_signal_msg(app, msg)
+
+                    _last_state = new_state
+                    _trade_closed_flag = False
+                else:
+                    logger.info(f"State unchanged — Telegram skipped (state: {new_state})")
         except Exception as e:
             logger.error(f"Scheduler: {e}")
             await asyncio.sleep(30)
@@ -218,7 +731,25 @@ async def main():
     if not ok:
         logger.warning("Angel One failed - using yfinance")
 
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+    if use_whatsapp:
+        logger.info("WhatsApp Web mode - opening Chrome...")
+        try:
+            await asyncio.to_thread(wa_init)
+            logger.info("WhatsApp Web ready!")
+        except Exception as e:
+            logger.error(f"Chrome init failed: {e}")
+            return
+        asyncio.create_task(scheduler(None))
+        logger.info("Bot started (WhatsApp mode)!")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            wa_close()
+        return
+
+    req_kwargs = {"connect_timeout": 60, "read_timeout": 60}
+    request = HTTPXRequest(**req_kwargs)
+    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("next", next_cmd))
     app.add_handler(CommandHandler("accuracy", accuracy_cmd))
@@ -227,11 +758,17 @@ async def main():
 
     asyncio.create_task(scheduler(app))
 
-    logger.info("Bot started!")
-    await app.initialize()
-    await app.start()
-    await app.updater.start_polling()
-    await asyncio.Event().wait()
+    while True:
+        try:
+            logger.info("Connecting to Telegram...")
+            await app.initialize()
+            await app.start()
+            await app.updater.start_polling()
+            logger.info("Bot connected and polling!")
+            await asyncio.Event().wait()
+        except Exception as e:
+            logger.warning(f"Telegram unavailable: {e.__class__.__name__}")
+            await asyncio.sleep(300)
 
 if __name__ == "__main__":
     try:

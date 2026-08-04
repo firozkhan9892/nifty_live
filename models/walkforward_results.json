@@ -1,0 +1,29 @@
+{
+  "num_folds": 3,
+  "accuracy_mean": 0.351219512195122,
+  "accuracy_std": 0.027880371056068696,
+  "accuracy_min": 0.3170731707317073,
+  "accuracy_max": 0.3853658536585366,
+  "precision_mean": 0.0,
+  "recall_mean": 0.0,
+  "fold_results": [
+    {
+      "accuracy": 0.3853658536585366,
+      "fold": 1,
+      "train_size": 205,
+      "test_size": 205
+    },
+    {
+      "accuracy": 0.3170731707317073,
+      "fold": 2,
+      "train_size": 410,
+      "test_size": 205
+    },
+    {
+      "accuracy": 0.35121951219512193,
+      "fold": 3,
+      "train_size": 615,
+      "test_size": 205
+    }
+  ]
+}

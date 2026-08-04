@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 import logging
+from options_data import fetch_options_features
 
 logger = logging.getLogger(__name__)
 
@@ -11,7 +12,7 @@ _VIX_DF = None
 def _load_daily_data():
     global _DAILY_DF
     try:
-        df = yf.download("^NSEI", period="6mo", interval="1d", progress=False)
+        df = yf.download("^NSEI", period="max", interval="1d", progress=False)
         if not df.empty:
             df.columns = ["_".join(col).strip() if isinstance(col, tuple) else col for col in df.columns]
             _DAILY_DF = df.rename(columns={
@@ -155,9 +156,35 @@ def compute_features(df):
     features["atr_ratio"] = atr.iloc[-1] / last["close"] if last["close"] != 0 else 0
     features["atr_change"] = atr.iloc[-1] / atr.iloc[-5] - 1 if len(atr) >= 5 else 0
 
-    vol_sma = df["volume"].rolling(20).mean()
-    features["volume_ratio"] = last["volume"] / vol_sma.iloc[-1] if vol_sma.iloc[-1] > 0 else 1
+    vol_sma20 = df["volume"].rolling(20).mean()
+    vol_sma50 = df["volume"].rolling(50).mean() if len(df) >= 50 else vol_sma20
+    features["vol_sma20_ratio"] = last["volume"] / vol_sma20.iloc[-1] if vol_sma20.iloc[-1] > 0 else 1
+    features["vol_sma50_ratio"] = last["volume"] / vol_sma50.iloc[-1] if vol_sma50.iloc[-1] > 0 else 1
     features["volume_change"] = last["volume"] / df["volume"].iloc[-2] - 1 if df["volume"].iloc[-2] > 0 else 0
+    vol_avg5 = df["volume"].iloc[-5:].mean()
+    features["vol_spike"] = 1 if last["volume"] > vol_sma20.iloc[-1] * 1.5 else 0
+    features["vol_spike_strong"] = 1 if last["volume"] > vol_sma20.iloc[-1] * 2 else 0
+    obv = (np.sign(df["close"].diff()) * df["volume"]).fillna(0).cumsum()
+    obv_sma = obv.rolling(20).mean()
+    features["obv"] = obv.iloc[-1]
+    features["obv_sma_ratio"] = obv.iloc[-1] / obv_sma.iloc[-1] if obv_sma.iloc[-1] != 0 else 1
+    features["obv_trend"] = 1 if obv.iloc[-1] > obv_sma.iloc[-1] else -1
+    obv_div = 0
+    if len(close_s) >= 5 and len(obv) >= 5:
+        if close_s.iloc[-1] > close_s.iloc[-3] and obv.iloc[-1] < obv.iloc[-3]:
+            obv_div = -1
+        elif close_s.iloc[-1] < close_s.iloc[-3] and obv.iloc[-1] > obv.iloc[-3]:
+            obv_div = 1
+        else:
+            obv_dir = 1 if obv.iloc[-1] > obv.iloc[-3] else -1
+            price_dir = 1 if close_s.iloc[-1] > close_s.iloc[-3] else -1
+            obv_div = 1 if obv_dir == price_dir else -1
+    features["obv_divergence"] = obv_div
+    cum_vol = df["volume"].iloc[-20:].sum() if len(df) >= 20 else df["volume"].sum()
+    cum_vol_price = (df["high"].iloc[-20:] + df["low"].iloc[-20:]).div(2).mul(df["volume"].iloc[-20:]).sum() if len(df) >= 20 else (df["high"] + df["low"]).div(2).mul(df["volume"]).sum()
+    vwap = cum_vol_price / cum_vol if cum_vol > 0 else last["close"]
+    features["vwap_dist"] = (last["close"] - vwap) / vwap * 100
+    features["vwap_above"] = 1 if last["close"] > vwap else 0
 
     ret = df["close"].pct_change()
     for i in range(1, 11):
@@ -167,6 +194,13 @@ def compute_features(df):
     features["volatility_5"] = ret.iloc[-5:].std() if len(ret) >= 5 else 0
     features["volatility_10"] = ret.iloc[-10:].std() if len(ret) >= 10 else 0
     features["volatility_ratio"] = features["volatility_5"] / features["volatility_10"] if features["volatility_10"] > 0 else 1
+
+    ema_bull = 1 if ema9.iloc[-1] > ema21.iloc[-1] else 0
+    slope_bull = 1 if features["ema_9_slope"] > 0.02 else 0
+    macd_bull = 1 if macd_l.iloc[-1] > macd_s.iloc[-1] else 0
+    rsi_mom = 1 if rsi14.iloc[-1] > 50 else 0
+    price_above_ma = 1 if features["close_ma20_ratio"] > 0 else 0
+    features["trend_strength"] = round((ema_bull + slope_bull + macd_bull + rsi_mom + price_above_ma) / 5, 4)
 
     features["hour"] = df["timestamp"].iloc[-1].hour
     features["minute"] = df["timestamp"].iloc[-1].minute
@@ -195,19 +229,59 @@ def compute_features(df):
 
     if _DAILY_DF is not None and len(_DAILY_DF) > 20:
         daily_close = _DAILY_DF["close"]
+        daily_high = _DAILY_DF["high"]
+        daily_low = _DAILY_DF["low"]
+        daily_vol = _DAILY_DF["volume"]
         daily_ema9 = compute_ema(daily_close, 9)
         daily_ema21 = compute_ema(daily_close, 21)
+        daily_ema50 = compute_ema(daily_close, 50)
+        daily_ema200 = compute_ema(daily_close, 200)
         daily_rsi = compute_rsi(daily_close, 14)
         features["daily_ema_ratio"] = daily_ema9.iloc[-1] / daily_ema21.iloc[-1] if daily_ema21.iloc[-1] != 0 else 1
+        features["daily_ema50_ratio"] = daily_close.iloc[-1] / daily_ema50.iloc[-1] if daily_ema50.iloc[-1] != 0 else 1
+        features["daily_ema200_ratio"] = daily_close.iloc[-1] / daily_ema200.iloc[-1] if daily_ema200.iloc[-1] != 0 else 1
         features["daily_rsi"] = daily_rsi.iloc[-1]
         features["daily_trend"] = 1 if daily_ema9.iloc[-1] > daily_ema21.iloc[-1] else -1
         daily_ret = daily_close.pct_change().iloc[-1]
         features["daily_return"] = daily_ret if not pd.isna(daily_ret) else 0
+        features["daily_change_5d"] = (daily_close.iloc[-1] / daily_close.iloc[-5] - 1) if len(daily_close) >= 5 else 0
+        features["daily_change_20d"] = (daily_close.iloc[-1] / daily_close.iloc[-20] - 1) if len(daily_close) >= 20 else 0
+        daily_atr = (daily_high - daily_low).rolling(14).mean().iloc[-1]
+        features["daily_atr_ratio"] = daily_atr / daily_close.iloc[-1] if daily_close.iloc[-1] != 0 else 0
+        daily_bb_ma = daily_close.rolling(20).mean().iloc[-1]
+        daily_bb_std = daily_close.rolling(20).std().iloc[-1]
+        daily_bb_pct = (daily_close.iloc[-1] - (daily_bb_ma - 2 * daily_bb_std)) / (4 * daily_bb_std) if daily_bb_std != 0 else 0.5
+        features["daily_bb_pct"] = max(0, min(1, daily_bb_pct))
+        daily_vol_ma = daily_vol.rolling(20).mean().iloc[-1]
+        features["daily_vol_ratio"] = (daily_vol.iloc[-1] / daily_vol_ma) if daily_vol_ma != 0 else 1
+        recent_high_20 = daily_high.rolling(20).max().iloc[-1]
+        recent_low_20 = daily_low.rolling(20).min().iloc[-1]
+        features["daily_high_dist"] = (recent_high_20 / daily_close.iloc[-1] - 1) * 100
+        features["daily_low_dist"] = (daily_close.iloc[-1] / recent_low_20 - 1) * 100
+        streak = 0
+        for i in range(len(daily_close) - 1, max(len(daily_close) - 10, 0) - 1, -1):
+            if daily_close.iloc[i] > daily_close.iloc[i - 1]:
+                if streak >= 0: streak += 1
+                else: break
+            else:
+                if streak <= 0: streak -= 1
+                else: break
+        features["daily_streak"] = streak
     else:
         features["daily_ema_ratio"] = 1
+        features["daily_ema50_ratio"] = 1
+        features["daily_ema200_ratio"] = 1
         features["daily_rsi"] = 50
         features["daily_trend"] = 0
         features["daily_return"] = 0
+        features["daily_change_5d"] = 0
+        features["daily_change_20d"] = 0
+        features["daily_atr_ratio"] = 0
+        features["daily_bb_pct"] = 0.5
+        features["daily_vol_ratio"] = 1
+        features["daily_high_dist"] = 0
+        features["daily_low_dist"] = 0
+        features["daily_streak"] = 0
 
     if _VIX_DF is not None and len(_VIX_DF) > 5:
         vix = _VIX_DF["close"]
@@ -221,6 +295,13 @@ def compute_features(df):
         features["vix_change"] = 0
         features["vix_ma_ratio"] = 1
         features["vix_high"] = 0
+
+    try:
+        opts = fetch_options_features(ltp=last["close"], timestamp=df["timestamp"].iloc[-1])
+    except Exception:
+        opts = {}
+    for k in ["pcr", "pcr_near", "pcr_vol", "dist_max_pain_pct", "iv_skew", "iv_percentile", "dist_oi_call_pct", "dist_oi_put_pct"]:
+        features[k] = opts.get(k, 0)
 
     close_mean = close_s.mean()
     features["close_vs_mean"] = (last["close"] - close_mean) / close_mean * 100
@@ -241,15 +322,24 @@ def get_feature_names():
         "macd", "macd_signal", "macd_hist", "macd_hist_change", "macd_bullish",
         "macd_cross_up", "macd_cross_down",
         "bb_pct", "bb_width", "atr_ratio", "atr_change",
-        "volume_ratio", "volume_change",
+        "vol_sma20_ratio", "vol_sma50_ratio", "volume_change",
+        "vol_spike", "vol_spike_strong",
+        "obv", "obv_sma_ratio", "obv_trend", "obv_divergence",
+        "vwap_dist", "vwap_above",
         "ret_1", "ret_2", "ret_3", "ret_4", "ret_5", "ret_6", "ret_7", "ret_8", "ret_9", "ret_10",
         "dir_1", "dir_2", "dir_3", "dir_4", "dir_5", "dir_6", "dir_7", "dir_8", "dir_9", "dir_10",
         "volatility_5", "volatility_10", "volatility_ratio",
+        "trend_strength",
         "hour", "minute", "day_of_week", "up_streak",
         "doji", "hammer", "bullish_engulf", "bearish_engulf", "marubozu",
         "dist_high_pct", "dist_low_pct", "pivot_dist", "r1_dist", "s1_dist",
-        "daily_ema_ratio", "daily_rsi", "daily_trend", "daily_return",
+        "daily_ema_ratio", "daily_ema50_ratio", "daily_ema200_ratio",
+        "daily_rsi", "daily_trend", "daily_return",
+        "daily_change_5d", "daily_change_20d", "daily_atr_ratio",
+        "daily_bb_pct", "daily_vol_ratio", "daily_high_dist", "daily_low_dist",
+        "daily_streak",
         "vix_close", "vix_change", "vix_ma_ratio", "vix_high",
+        "pcr", "pcr_near", "pcr_vol", "dist_max_pain_pct", "iv_skew", "iv_percentile", "dist_oi_call_pct", "dist_oi_put_pct",
         "close_vs_mean", "skew_3", "kurt_5"
     ]
 

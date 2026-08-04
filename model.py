@@ -10,14 +10,14 @@ logger = logging.getLogger(__name__)
 
 def create_model(seed=42):
     return xgb.XGBClassifier(
-        n_estimators=400,
+        n_estimators=300,
         max_depth=4,
-        learning_rate=0.025,
-        subsample=0.8,
+        learning_rate=0.05,
+        subsample=0.7,
         colsample_bytree=0.7,
         reg_alpha=0.5,
         reg_lambda=1.5,
-        min_child_weight=3,
+        min_child_weight=2,
         gamma=0.1,
         random_state=seed,
         eval_metric="logloss"
@@ -95,6 +95,30 @@ def train_ensemble(X_train, y_train, X_val=None, y_val=None, n_models=5, sample_
         ensemble.add_model(model)
         logger.info(f"Ensemble model {i+1}/{n_models} trained (seed={seeds[i]})")
     return ensemble
+
+class HybridModel:
+    def __init__(self, xgb_model=None, lstm_model=None, xgb_weight=0.6):
+        self.xgb = xgb_model
+        self.lstm = lstm_model
+        self.has_lstm = lstm_model is not None
+        if self.has_lstm:
+            self.lstm_w = 1 - xgb_weight
+        self.xgb_weight = xgb_weight
+
+    def predict(self, df, xgb_arr):
+        xgb_proba = self.xgb.predict_proba(xgb_arr.reshape(1, -1))[0]
+        xgb_dir = 1 if xgb_proba[1] >= 0.5 else 0
+        xgb_conf = max(xgb_proba) * 100
+        if not self.has_lstm:
+            return int(xgb_dir), float(xgb_conf)
+        from deep_model import predict_lstm_proba
+        lstm_proba = predict_lstm_proba(self.lstm, df)
+        lstm_dir = 1 if lstm_proba >= 0.5 else 0
+        lstm_conf = max(lstm_proba, 1 - lstm_proba) * 100
+        combined_proba = xgb_proba[1] * self.xgb_weight + lstm_proba * self.lstm_w
+        final_dir = 1 if combined_proba >= 0.5 else 0
+        final_conf = xgb_conf * self.xgb_weight + lstm_conf * self.lstm_w
+        return int(final_dir), float(final_conf)
 
 def tune_hyperparams(X_train, y_train):
     param_grid = {

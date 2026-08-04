@@ -17,3 +17,5 @@ bot_live.log
 bot_live_err.log
 bot.log
 wa_session/
+
+.vercel

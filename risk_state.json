@@ -1,0 +1,10 @@
+{
+  "date": "2026-08-04",
+  "daily_pnl_pct": 0.0,
+  "daily_trade_count": 0,
+  "consecutive_losses": 0,
+  "circuit_breaker_active": false,
+  "circuit_breaker_reason": "",
+  "conf_stability_flag": false,
+  "last_conf": 64.2
+}

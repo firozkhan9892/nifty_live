@@ -1,0 +1,41 @@
+<!DOCTYPE html><html lang=en><head><meta charset=UTF-8><title>Trade Journal</title><style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0d1117;color:#c9d1d9;font-family:Segoe UI,sans-serif;padding:20px}
+.container{max-width:960px;margin:0 auto}
+h1{color:#58a6ff;font-size:24px;margin-bottom:20px}
+h2{color:#58a6ff;font-size:18px;margin:16px 0 12px}
+.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:20px;margin-bottom:16px}
+.stat{background:#0d1117;border:1px solid #21262d;border-radius:6px;padding:12px;text-align:center}
+.g{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin:8px 0}
+.lbl{font-size:11px;color:#8b949e;margin-bottom:4px;text-transform:uppercase}
+.vl{font-size:20px;font-weight:600}
+.green{color:#3fb950}
+.red{color:#f85149}
+.yellow{color:#d29922}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{background:#0d1117;padding:8px 10px;text-align:left;color:#8b949e;border-bottom:2px solid #30363d}
+td{padding:7px 10px;border-bottom:1px solid #21262d}
+.win{color:#3fb950;font-weight:600}
+.loss{color:#f85149;font-weight:600}
+.pending{color:#d29922;font-weight:600}
+.nav{display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap}
+.nav a{padding:8px 16px;border-radius:6px;background:#161b22;border:1px solid #30363d;color:#c9d1d9;text-decoration:none;font-size:13px}
+.nav a:hover{background:#1f6feb40}
+a{color:#58a6ff;text-decoration:none}
+a:hover{text-decoration:underline}
+</style></head><body>
+<div class=container>
+<h1>TRADE JOURNAL</h1>
+<div class=nav>
+<a href='javascript:location.reload()'>Refresh</a>
+<a href='#' onclick="fetch('/?view=report')">Report</a>
+<a href='#' onclick="fetch('/?view=dashboard')">Dashboard</a>
+</div>
+<div class=card>
+<div class=g>
+<div class=stat><div class=lbl>Total</div><div class=vl>6</div></div>
+<div class=stat><div class=lbl>Win Rate</div><div class='vl green'>--</div></div>
+<div class=stat><div class=lbl>Pending</div><div class='vl yellow'>6</div></div>
+</div>
+<table><tr><th>#</th><th>Date</th><th>Dir</th><th>Entry</th><th>Exit</th><th>P&amp;L%</th><th>Conflict</th><th>Status</th></tr><tr><td>6</td><td>2026-06-19</td><td>SELL</td><td>24013.10</td><td></td><td class='pending'></td><td></td><td class='pending'>?</td></tr><tr><td>5</td><td>2026-06-19</td><td>SELL</td><td>24013.10</td><td></td><td class='pending'></td><td></td><td class='pending'>?</td></tr><tr><td>4</td><td>2026-06-19</td><td>SELL</td><td>24028.50</td><td></td><td class='pending'></td><td></td><td class='pending'>?</td></tr><tr><td>3</td><td>2026-06-19</td><td>SELL</td><td>24026.05</td><td></td><td class='pending'></td><td></td><td class='pending'>?</td></tr><tr><td>2</td><td>2026-06-19</td><td>SELL</td><td>23964.60</td><td></td><td class='pending'></td><td></td><td class='pending'>?</td></tr><tr><td>1</td><td>2026-06-19</td><td>SELL</td><td>23954.90</td><td></td><td class='pending'></td><td></td><td class='pending'>?</td></tr></table>
+</div></div></body></html>

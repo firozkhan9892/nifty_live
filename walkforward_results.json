@@ -1,0 +1,47 @@
+[
+  {
+    "train_weeks": 4,
+    "test_week": "2026-W21",
+    "train_acc": 50.6,
+    "lstm_acc": 49.4,
+    "signals": 46,
+    "win_rate": 52.2,
+    "total_pnl": -0.1
+  },
+  {
+    "train_weeks": 5,
+    "test_week": "2026-W22",
+    "train_acc": 51.9,
+    "lstm_acc": 50.9,
+    "signals": 35,
+    "win_rate": 71.4,
+    "total_pnl": 2.57
+  },
+  {
+    "train_weeks": 6,
+    "test_week": "2026-W23",
+    "train_acc": 62.1,
+    "lstm_acc": 57.6,
+    "signals": 54,
+    "win_rate": 53.7,
+    "total_pnl": -0.01
+  },
+  {
+    "train_weeks": 7,
+    "test_week": "2026-W24",
+    "train_acc": 53.0,
+    "lstm_acc": 56.1,
+    "signals": 52,
+    "win_rate": 51.9,
+    "total_pnl": 1.11
+  },
+  {
+    "train_weeks": 8,
+    "test_week": "2026-W25",
+    "train_acc": 55.2,
+    "lstm_acc": 47.8,
+    "signals": 31,
+    "win_rate": 38.7,
+    "total_pnl": -0.35
+  }
+]

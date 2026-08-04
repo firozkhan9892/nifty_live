@@ -87,9 +87,79 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     market = "Open" if 555 <= now.hour * 60 + now.minute <= 931 and now.weekday() < 5 else "Closed"
     await update.message.reply_text(f"Model: {model}\nMarket: {market}\nTime: {now.strftime('%I:%M %p')} IST")
 
+async def coach_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Generating coach report...")
+    from ai_coach import coach_summary
+    try:
+        report = coach_summary()
+        await update.message.reply_text(f"```\n{report}\n```", parse_mode="Markdown")
+    except Exception as e:
+        await update.message.reply_text(f"Report generation failed: {e}")
+
+async def mistakes_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from ai_coach import get_mistakes
+    try:
+        msg = get_mistakes()
+        await update.message.reply_text(f"```\n{msg}\n```", parse_mode="Markdown")
+    except Exception as e:
+        await update.message.reply_text(f"Mistake analysis failed: {e}")
+
+async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from ai_coach import weekly_report, format_coach_report
+    r = weekly_report(4)
+    if r is None:
+        await update.message.reply_text("No trade data available.")
+        return
+    opt = r.get("optimization", [])
+    fcast = r.get("next_week_forecast", {})
+    lines = ["Recommended Settings:", "=" * 30, ""]
+    lines.append(f"Mode      : Quality (conf >= 85)")
+    lines.append(f"SL Multi  : 2.0 ATR")
+    lines.append(f"TP Multi  : 4.0 ATR (2.0 RR)")
+    lines.append(f"Regime    : {fcast.get('regime', 'N/A').title()}")
+    lines.append(f"Strategy  : {fcast.get('strategy', 'N/A').replace('_', ' ').title()}")
+    lines.append("")
+    if opt:
+        lines.append("AI Suggestions:")
+        for o in opt[:5]:
+            lines.append(f"  * {o}")
+    await update.message.reply_text("```\n" + "\n".join(lines) + "\n```", parse_mode="Markdown")
+
+async def validate_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from validation import validate_pending_trades, validate_all_open_trades, format_validation_result
+    await update.message.reply_text("Analyzing signals...")
+    resolved = validate_pending_trades()
+    if resolved:
+        lines = ["Latest Validations:", "=" * 25]
+        for r in resolved[-5:]:
+            tag = "TARGET" if r["status"] == "correct" else "SL HIT"
+            lines.append(f"#{r['id']} {r['direction']} | {tag} | {r['pnl']:+.2f}%")
+            lines.append(f"  -> {r['reason']}")
+        await update.message.reply_text("```\n" + "\n".join(lines) + "\n```", parse_mode="Markdown")
+    else:
+        open_analysis = validate_all_open_trades()
+        if open_analysis:
+            lines = ["Open Signal Analysis:", "=" * 25]
+            for oa in open_analysis[:3]:
+                analysis = oa.get("analysis", {})
+                lines.append(f"#{oa['id']} {oa['direction']} @ {oa['entry']}")
+                if analysis.get("failure"):
+                    for f in analysis["failure"][:2]:
+                        lines.append(f"  [!] {f}")
+                if analysis.get("success"):
+                    for s in analysis["success"][:2]:
+                        lines.append(f"  [+] {s}")
+            await update.message.reply_text("```\n" + "\n".join(lines) + "\n```", parse_mode="Markdown")
+        else:
+            await update.message.reply_text("No pending signals to validate.")
+
 def setup_handlers(app):
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("next", next_cmd))
     app.add_handler(CommandHandler("accuracy", accuracy_cmd))
     app.add_handler(CommandHandler("last", last_cmd))
     app.add_handler(CommandHandler("status", status_cmd))
+    app.add_handler(CommandHandler("coach", coach_cmd))
+    app.add_handler(CommandHandler("mistakes", mistakes_cmd))
+    app.add_handler(CommandHandler("settings", settings_cmd))
+    app.add_handler(CommandHandler("validate", validate_cmd))

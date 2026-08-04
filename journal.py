@@ -1,12 +1,32 @@
 import json, os, logging
 from datetime import datetime, timezone, timedelta
 
-logging.basicConfig(level=logging.ERROR)
+logging.basicConfig(level=logging.WARNING)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 JOURNAL_PATH = os.path.join(os.path.dirname(__file__), "trade_journal.json")
 
-def save_signal(entry_price, direction, confidence, obv_dir, rr_ratio, sl, target, vol_status, conflict="LOW"):
+SIGNAL_COOLDOWN_MINUTES = 25
+
+def can_save_signal():
+    """Check if enough time has passed since last journal entry to avoid duplicates."""
+    data = _load()
+    if not data["trades"]:
+        return True
+    last = data["trades"][-1]
+    last_time_str = last.get("time", "")
+    try:
+        last_dt = datetime.strptime(last_time_str, "%Y-%m-%d %I:%M %p")
+        last_dt = last_dt.replace(tzinfo=IST)
+        elapsed = (datetime.now(IST) - last_dt).total_seconds() / 60
+        return elapsed >= SIGNAL_COOLDOWN_MINUTES
+    except (ValueError, IndexError):
+        return True
+
+def save_signal(entry_price, direction, confidence, obv_dir, rr_ratio, sl, target, vol_status,
+                conflict="LOW", regime=None, regime_score=None, tf_alignment=None, tf_strength=None,
+                strategy=None, ml_conf=None, tech_bias=None, options_score=None,
+                news_adj=None, regime_bonus=None, tf_bonus=None, market_phase=None):
     now = datetime.now(IST)
     data = _load()
     trade = {
@@ -30,6 +50,18 @@ def save_signal(entry_price, direction, confidence, obv_dir, rr_ratio, sl, targe
         "mfe": None,
         "mae": None,
         "max_fav_move": None,
+        "regime": regime,
+        "regime_score": regime_score,
+        "tf_alignment": tf_alignment,
+        "tf_strength": tf_strength,
+        "strategy": strategy,
+        "ml_conf": ml_conf,
+        "tech_bias": tech_bias,
+        "options_score": options_score,
+        "news_adj": news_adj,
+        "regime_bonus": regime_bonus,
+        "tf_bonus": tf_bonus,
+        "market_phase": market_phase,
     }
     data["trades"].append(trade)
     data["pending"] += 1
@@ -286,8 +318,9 @@ def _update_counts(data):
     data["wrong"] = sum(1 for t in data["trades"] if t["status"] == "wrong")
     data["pending"] = sum(1 for t in data["trades"] if t["status"] == "pending")
 
-def check_pending_trades(high, low):
-    """Check pending trades against today's high/low. Returns list of updated trade IDs."""
+def check_pending_trades(high, low, close_price=None):
+    """Check pending trades against today's high/low. Returns list of updated trade IDs.
+    If close_price is provided (EOD), force-close remaining pending trades at that price."""
     data = _load()
     updated = []
     for t in data["trades"]:
@@ -307,6 +340,12 @@ def check_pending_trades(high, low):
                 t["exit_price"] = round(t["sl"], 2)
                 t["pnl_pct"] = round((t["sl"] - t["entry"]) / t["entry"] * 100, 2)
                 updated.append(t["id"])
+            elif close_price is not None:
+                t["status"] = "correct" if close_price >= t["entry"] else "wrong"
+                t["eod_close"] = True
+                t["exit_price"] = round(close_price, 2)
+                t["pnl_pct"] = round((close_price - t["entry"]) / t["entry"] * 100, 2)
+                updated.append(t["id"])
         else:
             if low <= t["target"]:
                 t["status"] = "correct"
@@ -320,7 +359,53 @@ def check_pending_trades(high, low):
                 t["exit_price"] = round(t["sl"], 2)
                 t["pnl_pct"] = round((t["entry"] - t["sl"]) / t["entry"] * 100, 2)
                 updated.append(t["id"])
+            elif close_price is not None:
+                t["status"] = "correct" if close_price <= t["entry"] else "wrong"
+                t["eod_close"] = True
+                t["exit_price"] = round(close_price, 2)
+                t["pnl_pct"] = round((t["entry"] - close_price) / t["entry"] * 100, 2)
+                updated.append(t["id"])
     if updated:
         _update_counts(data)
         _save(data)
     return updated
+
+
+def deduplicate_journal(min_gap_minutes=25, price_tolerance_pct=0.1):
+    """Remove near-duplicate trades within min_gap_minutes with similar entry prices.
+    Keeps the first entry per window. Returns (kept, removed)."""
+    data = _load()
+    if not data["trades"]:
+        return 0, 0
+    trades = data["trades"]
+    kept = []
+    removed = 0
+    for t in trades:
+        t_time = t.get("time", "")
+        try:
+            t_dt = datetime.strptime(t_time, "%Y-%m-%d %I:%M %p").replace(tzinfo=IST)
+        except (ValueError, IndexError):
+            kept.append(t)
+            continue
+        is_dup = False
+        for k in kept:
+            k_time = k.get("time", "")
+            try:
+                k_dt = datetime.strptime(k_time, "%Y-%m-%d %I:%M %p").replace(tzinfo=IST)
+            except (ValueError, IndexError):
+                continue
+            elapsed = abs((t_dt - k_dt).total_seconds()) / 60
+            if elapsed < min_gap_minutes and t["direction"] == k["direction"]:
+                price_diff = abs(t["entry"] - k["entry"]) / max(abs(k["entry"]), 1) * 100
+                if price_diff < price_tolerance_pct:
+                    is_dup = True
+                    break
+        if is_dup:
+            removed += 1
+        else:
+            kept.append(t)
+    data["trades"] = kept
+    _update_counts(data)
+    data["total"] = len(kept)
+    _save(data)
+    return len(kept), removed
