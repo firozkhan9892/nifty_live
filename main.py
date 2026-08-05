@@ -209,6 +209,46 @@ def _compute_rating(final_dir, final_conf, ml_conf, bias, options_bias, regime_i
 
     return total, rating, emoji, unique_reasons
 
+def _compute_adx(df, period=14):
+    try:
+        import numpy as _np
+        import pandas as _pd
+        high, low, close = df["high"], df["low"], df["close"]
+        tr = _pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+        atr = tr.rolling(period).mean()
+        plus_dm = high.diff().clip(lower=0)
+        minus_dm = low.diff().clip(upper=0).abs()
+        plus_di = 100 * (plus_dm.ewm(alpha=1/period).mean() / atr.replace(0, _np.nan))
+        minus_di = 100 * (minus_dm.ewm(alpha=1/period).mean() / atr.replace(0, _np.nan))
+        dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, _np.nan)
+        adx = dx.rolling(period).mean()
+        return float(adx.iloc[-1]) if adx is not None and len(adx) and not _np.isnan(adx.iloc[-1]) else 0.0
+    except Exception:
+        return 0.0
+
+def _vol_status(result):
+    try:
+        ratio = result.get("vol_ratio", 1)
+        spike = result.get("vol_spike", 0)
+        if spike or ratio >= 1.5:
+            return "H"
+        if ratio >= 1.0:
+            return "M"
+        return "L"
+    except Exception:
+        return "M"
+
+def _h1_label(tf_info):
+    try:
+        align = tf_info.get("alignment", "neutral")
+        if align == "bullish":
+            return "Bullish"
+        if align == "bearish":
+            return "Bearish"
+        return "Neutral"
+    except Exception:
+        return "Neutral"
+
 def generate_signal():
     global model, hybrid_model
     if hybrid_model is None:
@@ -302,6 +342,7 @@ def generate_signal():
             final_dir, final_conf, ml_conf, bias, options_bias,
             regime_info, regime_details, tf_info, feat
         )
+        adx_val = _compute_adx(df)
         result = {
             "direction": dl, "direction_code": final_dir,
             "confidence": round(final_conf, 1), "ltp": ltp,
@@ -319,6 +360,10 @@ def generate_signal():
             "rating_emoji": rating_emoji,
             "reasons": reasons + event_reasons,
             "events": events,
+            "adx": round(adx_val, 1),
+            "vol_ratio": feat.get("vol_sma20_ratio", 1),
+            "vol_spike": int(feat.get("vol_spike", 0)),
+            "h1_alignment": tf_info.get("alignment", "neutral") if tf_info else "neutral",
         }
         _save_prediction(result)
         logger.info(f"Signal: {dl} ({final_conf:.1f}%) | SL: {sl} Target: {target}")
@@ -351,35 +396,41 @@ def _load_stats():
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "*Nifty Buy/Sell Signal Bot*\n\n"
-        "Har 15 min Nifty ka agla 30 min direction predict karta hoon\n"
-        "BUY ya SELL signal bhejta hoon\n"
-        f"Model: 57% accuracy at confidence >= 50%\n\n"
-        "/next - Agla signal abhi\n"
-        "/accuracy - Performance\n"
-        "/last - Last 10 signals\n"
-        "/status - Bot status"
+        "\U0001f916 *Nifty Signal Bot*\n\n"
+        "\U0001f4c1 Har 15 min Nifty ka agla 30 min direction predict karta hoon\n\n"
+        "*Commands:*\n"
+        "/start       \u25b6\ufe0f Start trading\n"
+        "/next        \u25b6\ufe0f Latest market analysis\n"
+        "/status      \u25b6\ufe0f System status\n"
+        "/last        \u25b6\ufe0f Last 10 signals\n"
+        "/accuracy    \u25b6\ufe0f Performance\n"
+        "/help        \u25b6\ufe0f Show this help\n\n"
+        "*Version:* 1.0.0"
+    )
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "\U0001f916 *Nifty Signal Bot Commands*\n\n"
+        "/start       \u25b6\ufe0f Start trading\n"
+        "/next        \u25b6\ufe0f Latest market analysis\n"
+        "/status      \u25b6\ufe0f System status\n"
+        "/last        \u25b6\ufe0f Last 10 signals\n"
+        "/accuracy    \u25b6\ufe0f Performance\n"
+        "/help        \u25b6\ufe0f Show this help\n\n"
+        "*Version:* 1.0.0"
     )
 
 async def next_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("Generating signal...")
     result = await asyncio.to_thread(generate_signal)
-    if result and result["confidence"] >= 60:
+    if result:
         signal = "BUY" if result["direction"] == "UP" else "SELL"
-        msg = (
-            f"*Nifty 30min Signal*\n"
-            f"Action: {signal}\n"
-            f"Confidence: {result['confidence']:.0f}%\n"
-            f"Nifty: {result['ltp']}\n"
-            f"Time: {result['time']} IST"
-        )
+        msg = _format_quality_msg(result, signal)
         try:
             await update.message.reply_text(msg, parse_mode="Markdown")
         except:
             if use_whatsapp:
                 await asyncio.to_thread(wa_send, config, msg)
-    elif result:
-        await update.message.reply_text(f"Signal weak (confidence: {result['confidence']:.0f}%). Isse skip karein.")
     else:
         await update.message.reply_text("Signal generate nahi ho paaya")
 
@@ -538,6 +589,50 @@ def _state_hash(r):
     bracket = round(r["confidence"] / 5) * 5
     return f"{r['decision']}|{r['direction']}|{bracket}|{r.get('entry',0):.1f}|{r.get('sl',0):.1f}|{r.get('target',0):.1f}"
 
+def _fmt_num(x):
+    try:
+        return f"{float(x):,.2f}"
+    except Exception:
+        return str(x)
+
+def _format_quality_msg(result, signal=None):
+    decision = result.get("decision", "SKIP")
+    signal = signal or ("BUY" if result.get("direction_code") == 1 else "SELL")
+    conf = result.get("confidence", 0)
+    min_conf = {"TRADE": 85, "WATCH": 65}.get(decision, 85)
+    decision_label = {"TRADE": "TRADE (Live)", "WATCH": "WATCH (Paper)"}.get(decision, "NO TRADE (Paper)")
+    adx = result.get("adx", 0)
+    vol = _vol_status(result)
+    h1 = _h1_label({"alignment": result.get("h1_alignment", "neutral")})
+    entry = result.get("entry") or result.get("ltp")
+    sl = result.get("sl")
+    target = result.get("target")
+    reasons = result.get("reasons") or []
+    if decision == "TRADE":
+        reason = "Signal quality above threshold. Execute."
+    elif decision == "WATCH":
+        reason = "Waiting for confirmation."
+    else:
+        reason = "Confidence below minimum threshold."
+    if reasons:
+        reason = "; ".join(str(r) for r in reasons[:2])
+    lines = [
+        "\U0001f6a8 *Nifty Signal Quality*",
+        "",
+        f"Signal: {signal} @ {_fmt_num(entry)}",
+        "",
+        f"Confidence: {conf:.0f}% (Min {min_conf}%)",
+        f"Decision: {decision_label}",
+        "",
+        f"SL: {_fmt_num(sl)}",
+        f"Target: {_fmt_num(target)}",
+        "",
+        f"ADX: {adx} | Vol: {vol} | 1H: {h1}",
+        "",
+        f"Reason: {reason}",
+    ]
+    return "\n".join(lines)
+
 async def scheduler(app):
     await asyncio.sleep(15)
     global _last_state, _trade_closed_flag, _summary_sent_today
@@ -662,17 +757,8 @@ async def scheduler(app):
                     if decision == "TRADE":
                         _increment_trade_count()
                         _rr = result.get("rr", 0)
-                        msg = (
-                            f"\U0001f680 *NIFTY TRADE READY*\n\n"
-                            f"{signal} @ {result['entry']}\n\n"
-                            f"\u2b50 Score: {conf:.1f}%\n"
-                            f"{ge} Grade: {gl}\n"
-                            f"\U0001f4c8 Position Size: {ps}\n\n"
-                            f"\U0001f3af Target: {result['target']}\n"
-                            f"\U0001f6d1 Stop Loss: {result['sl']}\n"
-                            f"\u2696\ufe0f Risk:Reward: 1:{_rr}\n\n"
-                            f"\u2705 Decision: TRADE"
-                        )
+                        msg = _format_quality_msg(result, signal)
+                        msg += f"\n\n\u2696\ufe0f RR: 1:{_rr} | Size: {ps}"
                         await send_signal_msg(app, msg)
                         lock = _check_safety_lock()
                         logger.info(f"Trade #{lock.get('trade_count', 0)}/{config.MAX_DAILY_TRADES} sent")
@@ -689,26 +775,11 @@ async def scheduler(app):
                         })
 
                     elif decision == "WATCH":
-                        potential = result.get("potential_dir", f"Potential {signal}")
-                        msg = (
-                            f"\U0001f7e1 *NIFTY WATCH*\n\n"
-                            f"{potential}\n\n"
-                            f"\u2b50 Score: {conf:.1f}%\n"
-                            f"{ge} Grade: {gl}\n\n"
-                            f"\u23f3 Reason: Waiting for confirmation\n\n"
-                            f"\u2705 Decision: WATCH"
-                        )
+                        msg = _format_quality_msg(result, signal)
                         await send_signal_msg(app, msg)
 
                     else:
-                        msg = (
-                            f"\u23ed\ufe0f *NIFTY SKIP*\n\n"
-                            f"Price: {result['ltp']}\n"
-                            f"\u2b50 Score: {conf:.1f}%\n"
-                            f"{ge} Grade: {gl}\n\n"
-                            f"Reason: Low confidence\n\n"
-                            f"Decision: SKIP"
-                        )
+                        msg = _format_quality_msg(result, signal)
                         await send_signal_msg(app, msg)
 
                     _last_state = new_state
@@ -775,6 +846,7 @@ async def main():
     request = HTTPXRequest(**req_kwargs)
     app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("next", next_cmd))
     app.add_handler(CommandHandler("accuracy", accuracy_cmd))
     app.add_handler(CommandHandler("last", last_cmd))
