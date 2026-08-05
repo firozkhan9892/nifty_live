@@ -394,6 +394,38 @@ def _load_stats():
             return json.load(f)
     return {"total": 0, "correct": 0, "history": []}
 
+def _journal_stats():
+    try:
+        from journal import _load as _load_journal
+        data = _load_journal()
+    except Exception as e:
+        logger.debug(f"Journal stats load: {e}")
+        return None
+    trades = data.get("trades", [])
+    executed = [t for t in trades if t.get("status") in ("correct", "wrong")]
+    if not executed:
+        return {"total": len(trades), "executed": 0, "wins": 0, "losses": 0,
+                "win_rate": 0.0, "pnl": 0.0, "last30_wr": 0.0, "avg_conf_win": 0.0, "avg_conf_loss": 0.0}
+    wins = [t for t in executed if t["status"] == "correct"]
+    losses = [t for t in executed if t["status"] == "wrong"]
+    pnl = sum(t.get("pnl_pct") or 0 for t in executed)
+    last30 = executed[-30:]
+    l30_wins = sum(1 for t in last30 if t["status"] == "correct")
+    def avg_conf(ts):
+        cs = [t.get("confidence") or 0 for t in ts]
+        return round(sum(cs) / len(cs), 1) if cs else 0.0
+    return {
+        "total": len(trades),
+        "executed": len(executed),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate": len(wins) / len(executed) * 100 if executed else 0.0,
+        "pnl": round(pnl, 2),
+        "last30_wr": sum(1 for t in last30 if t["status"] == "correct") / len(last30) * 100 if last30 else 0.0,
+        "avg_conf_win": avg_conf(wins),
+        "avg_conf_loss": avg_conf(losses),
+    }
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "\U0001f916 *Nifty Signal Bot*\n\n"
@@ -404,6 +436,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/status      \u25b6\ufe0f System status\n"
         "/last        \u25b6\ufe0f Last 10 signals\n"
         "/accuracy    \u25b6\ufe0f Performance\n"
+        "/report      \u25b6\ufe0f daily/weekly/monthly/all\n"
         "/help        \u25b6\ufe0f Show this help\n\n"
         "*Version:* 1.0.0"
     )
@@ -416,6 +449,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/status      \u25b6\ufe0f System status\n"
         "/last        \u25b6\ufe0f Last 10 signals\n"
         "/accuracy    \u25b6\ufe0f Performance\n"
+        "/report      \u25b6\ufe0f daily/weekly/monthly/all\n"
         "/help        \u25b6\ufe0f Show this help\n\n"
         "*Version:* 1.0.0"
     )
@@ -435,37 +469,67 @@ async def next_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Signal generate nahi ho paaya")
 
 async def accuracy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    stats = _load_stats()
-    if stats["total"] == 0:
+    s = _journal_stats()
+    if s is None or s["executed"] == 0:
         await update.message.reply_text("Abhi tak koi record nahi")
         return
-    recent = [h for h in stats["history"] if h.get("result") != "waiting"][-50:]
-    correct_recent = sum(1 for h in recent if h.get("result") == "correct")
-    total_recent = len(recent)
-    recent_acc = correct_recent / total_recent * 100 if total_recent > 0 else 0
-    overall_acc = stats["correct"] / stats["total"] * 100
-    await update.message.reply_text(
-        f"Total: {stats['total']} | Correct: {stats['correct']}\n"
-        f"Overall: {overall_acc:.1f}%\n"
-        f"Last 50: {recent_acc:.1f}%"
+    txt = (
+        f"\U0001f4ca *Accuracy*  (\U0001f4ce from trade journal)\n\n"
+        f"All-Time: {s['total']} signals | {s['wins']} wins / {s['losses']} losses\n"
+        f"Win Rate: {s['win_rate']:.1f}%\n"
+        f"Net P&L: {s['pnl']:+.2f}%\n"
+        f"Last 30: {s['last30_wr']:.1f}%\n\n"
+        f"Avg conf \u2014 wins: {s['avg_conf_win']:.1f}% | losses: {s['avg_conf_loss']:.1f}%"
     )
+    await update.message.reply_text(txt, parse_mode="Markdown")
 
 async def last_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    stats = _load_stats()
-    if not stats["history"]:
-        await update.message.reply_text("Koi prediction nahi")
+    try:
+        from journal import _load as _load_journal
+        trades = _load_journal().get("trades", [])
+    except Exception as e:
+        logger.debug(f"Last trades load: {e}")
+        trades = []
+    if not trades:
+        await update.message.reply_text("Koi trade nahi")
         return
     lines = []
-    for p in stats["history"][-10:]:
-        icon = {"correct": "+", "wrong": "-", "waiting": "?"}.get(p.get("result"), "?")
-        lines.append(f"{icon} {p['time']} {p['direction']} ({p['confidence']:.0f}%)")
-    await update.message.reply_text("Last 10:\n" + "\n".join(lines))
+    for t in trades[-10:]:
+        pnl = t.get("pnl_pct")
+        icon = "\U0001f7e2" if t.get("status") == "correct" else ("\U0001f534" if t.get("status") == "wrong" else "\u26aa")
+        pnl_txt = f"{pnl:+.2f}%" if pnl is not None else ""
+        entry = f"{t.get('entry'):,.2f}"
+        lines.append(f"{icon} {t.get('time','')} {t.get('direction','')} @ {entry} {pnl_txt}")
+    await update.message.reply_text("\U0001f9fe *Last 10 Trades*\n" + "\n".join(lines), parse_mode="Markdown")
 
 async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     m = "Loaded" if model else "Not loaded"
     now = datetime.now(IST)
     market = "Open" if is_market_hours() else "Closed"
     await update.message.reply_text(f"Model: {m}\nMarket: {market}\nTime: {now.strftime('%I:%M %p')} IST")
+
+async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    raw = (context.args[0] if context.args else "daily").lower()
+    period = "daily" if raw.startswith("d") else ("weekly" if raw.startswith("w") else ("monthly" if raw.startswith("m") else ("all" if raw.startswith("a") else "daily")))
+    try:
+        from journal import daily_report, weekly_report, monthly_report, all_time_report
+        r = {"daily": daily_report, "weekly": weekly_report, "monthly": monthly_report, "all": all_time_report}[period]()
+    except Exception as e:
+        logger.debug(f"Report: {e}")
+        r = None
+    if r is None:
+        await update.message.reply_text(f"{period.title()} me koi trade nahi")
+        return
+    wr = r["wins"] / r["executed"] * 100 if r["executed"] > 0 else 0
+    label = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly", "all": "All-Time"}[period]
+    txt = (
+        f"\U0001f4c5 *{label} Report*\n\n"
+        f"Signals: {r['signals']}\n"
+        f"Executed: {r['executed']} ({r['wins']}W / {r['losses']}L)\n"
+        f"Win Rate: {wr:.1f}%\n"
+        f"P&L: {r['pnl']:+.2f}%"
+    )
+    await update.message.reply_text(txt, parse_mode="Markdown")
 
 async def send_signal_msg(app, text):
     if config.EMERGENCY_KILL:
@@ -851,6 +915,7 @@ async def main():
     app.add_handler(CommandHandler("accuracy", accuracy_cmd))
     app.add_handler(CommandHandler("last", last_cmd))
     app.add_handler(CommandHandler("status", status_cmd))
+    app.add_handler(CommandHandler("report", report_cmd))
 
     asyncio.create_task(scheduler(app))
 
