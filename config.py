@@ -62,13 +62,21 @@ class Config:
     CONF_STABILITY_MAX_SWING = float(os.getenv("CONF_STABILITY_MAX_SWING", "15"))  # points swing = glitch flag
 
     RR_MINIMUM = float(os.getenv("RR_MINIMUM", "1.5"))
+    CONF_LOW_THRESHOLD = 70
+    CONF_HIGH_THRESHOLD = 85
+
+    # --- Smart bucket-based threshold (data-driven TRADE gate) ---
+    SMART_TRADE_ENABLED = os.getenv("SMART_TRADE_ENABLED", "true").lower() == "true"
+    SMART_MIN_N = int(os.getenv("SMART_MIN_N", "10"))        # min closed samples in a confidence bucket
+    SMART_EDGE = float(os.getenv("SMART_EDGE", "0.55"))      # Wilson lower-bound win-rate to treat bucket as tradeable
+    SMART_CONF_FLOOR = float(os.getenv("SMART_CONF_FLOOR", "65"))  # never TRADE below this confidence
+    BASE_WATCH_CONF = float(os.getenv("BASE_WATCH_CONF", "65"))
+    BASE_TRADE_CONF = float(os.getenv("BASE_TRADE_CONF", "85"))
     PENALTY_OBV_MISMATCH = float(os.getenv("PENALTY_OBV_MISMATCH", "5"))
     PENALTY_CONFLICT_TREND = float(os.getenv("PENALTY_CONFLICT_TREND", "7"))
     PENALTY_LOW_VOLUME = float(os.getenv("PENALTY_LOW_VOLUME", "5"))
     REGIME_SL_MAP = {"trending_up": 2.0, "trending_down": 2.0, "sideways": 1.5, "volatile": 2.5}
     REGIME_TP_MAP = {"trending_up": 4.0, "trending_down": 4.0, "sideways": 2.5, "volatile": 3.0}
-    CONF_LOW_THRESHOLD = 70
-    CONF_HIGH_THRESHOLD = 85
     ATR_SL_MAX_LOW_CONF = 1.8
     ATR_TP_MAX_LOW_CONF = 3.0
     ATR_SL_MIN_HIGH_CONF = 2.5

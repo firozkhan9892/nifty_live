@@ -317,23 +317,13 @@ def generate_signal():
         trade_end = now_ist.replace(hour=14, minute=30, second=0, microsecond=0)
         in_window = trade_start <= now_ist <= trade_end
 
-        if final_conf >= 85 and in_window:
-            decision = "TRADE"
-        elif final_conf >= 65 and in_window:
-            decision = "WATCH"
-        else:
-            decision = "SKIP"
+        decision = _smart_decision(final_conf, in_window)
 
         events = get_upcoming_events(now, lookahead_days=3)
         adj_conf, event_reasons = apply_event_filter(final_conf, events)
         if adj_conf < final_conf:
             final_conf = adj_conf
-            if final_conf >= 85 and in_window:
-                decision = "TRADE"
-            elif final_conf >= 65 and in_window:
-                decision = "WATCH"
-            else:
-                decision = "SKIP"
+            decision = _smart_decision(final_conf, in_window)
 
         rr = round(abs(target - entry) / abs(sl - entry), 2) if abs(sl - entry) > 0 else 0
         grade_emoji, grade_label, position_size = get_trade_grade(final_conf)
@@ -426,6 +416,77 @@ def _journal_stats():
         "avg_conf_loss": avg_conf(losses),
     }
 
+def _bucket_of(conf):
+    return min(int(conf) // 5 * 5, 100)
+
+def _wilson_lb(wins, n, z=1.96):
+    if n == 0:
+        return 0.0
+    p = wins / n
+    denom = 1 + z * z / n
+    centre = p + z * z / (2 * n)
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5)
+    return (centre - half) / denom
+
+def _journal_bucket_rates():
+    try:
+        from journal import _load as _load_journal
+        trades = _load_journal().get("trades", [])
+    except Exception as e:
+        logger.debug(f"Bucket rates load: {e}")
+        return {}
+    rates = {}
+    for t in trades:
+        if t.get("status") not in ("correct", "wrong"):
+            continue
+        b = _bucket_of(t.get("confidence") or 0)
+        rates.setdefault(b, [0, 0])
+        rates[b][0 if t["status"] == "correct" else 1] += 1
+    return rates
+
+def _good_buckets():
+    """Buckets where historical win-rate (Wilson lower bound) clears the edge."""
+    rates = _journal_bucket_rates()
+    good = {}
+    for b, (w, l) in rates.items():
+        n = w + l
+        if n >= config.SMART_MIN_N and b >= config.SMART_CONF_FLOOR:
+            lb = _wilson_lb(w, n)
+            if lb >= config.SMART_EDGE:
+                good[b] = round(lb, 3)
+    return good
+
+def _smart_min_display():
+    good = _good_buckets()
+    if not good:
+        return config.BASE_TRADE_CONF
+    return min(good.keys())
+
+def _smart_decision(final_conf, in_window):
+    """Data-driven TRADE/WATCH/SKIP. Falls back to flat gates only when no
+    statistically-usable bucket history exists yet."""
+    if not in_window:
+        return "SKIP"
+    if not config.SMART_TRADE_ENABLED:
+        if final_conf >= config.BASE_TRADE_CONF:
+            return "TRADE"
+        return "WATCH" if final_conf >= config.BASE_WATCH_CONF else "SKIP"
+    rates = _journal_bucket_rates()
+    good = _good_buckets()
+    b = _bucket_of(final_conf)
+    if not rates:
+        if final_conf >= config.BASE_TRADE_CONF:
+            return "TRADE"
+        return "WATCH" if final_conf >= config.BASE_WATCH_CONF else "SKIP"
+    max_studied = max(rates.keys())
+    if b < config.SMART_CONF_FLOOR:
+        return "SKIP"
+    if b in good:
+        return "TRADE"
+    if b <= max_studied or good:
+        return "WATCH"
+    return "WATCH"
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "\U0001f916 *Nifty Signal Bot*\n\n"
@@ -434,11 +495,11 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/start       \u25b6\ufe0f Start trading\n"
         "/next        \u25b6\ufe0f Latest market analysis\n"
         "/status      \u25b6\ufe0f System status\n"
-        "/last        \u25b6\ufe0f Last 10 signals\n"
+        "/last        \u25b6\ufe0f Last 10 trades\n"
         "/accuracy    \u25b6\ufe0f Performance\n"
         "/report      \u25b6\ufe0f daily/weekly/monthly/all\n"
         "/help        \u25b6\ufe0f Show this help\n\n"
-        "*Version:* 1.0.0"
+        "*Version:* 2.0.0"
     )
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -451,7 +512,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/accuracy    \u25b6\ufe0f Performance\n"
         "/report      \u25b6\ufe0f daily/weekly/monthly/all\n"
         "/help        \u25b6\ufe0f Show this help\n\n"
-        "*Version:* 1.0.0"
+        "*Version:* 2.0.0"
     )
 
 async def next_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -663,7 +724,10 @@ def _format_quality_msg(result, signal=None):
     decision = result.get("decision", "SKIP")
     signal = signal or ("BUY" if result.get("direction_code") == 1 else "SELL")
     conf = result.get("confidence", 0)
-    min_conf = {"TRADE": 85, "WATCH": 65}.get(decision, 85)
+    if decision == "TRADE":
+        min_conf = _smart_min_display() if config.SMART_TRADE_ENABLED else config.BASE_TRADE_CONF
+    else:
+        min_conf = config.BASE_WATCH_CONF
     decision_label = {"TRADE": "TRADE (Live)", "WATCH": "WATCH (Paper)"}.get(decision, "NO TRADE (Paper)")
     adx = result.get("adx", 0)
     vol = _vol_status(result)
