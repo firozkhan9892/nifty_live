@@ -1,0 +1,30 @@
+[35m.env.example[m[36m:[m[32m11[m[36m:[m[1;31mANGEL_ONE_API_KEY[m=
+[35m.env.example[m[36m:[m[32m12[m[36m:[m[1;31mANGEL_ONE_CLIENT_ID[m=
+[35m.env.example[m[36m:[m[32m13[m[36m:[m[1;31mANGEL_ONE_PASSWORD[m=
+[35m.env.example[m[36m:[m[32m14[m[36m:[m[1;31mANGEL_ONE_TOTP_SECRET[m=        # optional if TOTP is not enabled on your account
+[35mCHANGELOG.md[m[36m:[m[32m41[m[36m:[m- Sensitive fields (`[1;31mapi_key[m`, `token`, `password`, `pin`, `totp`,
+[35mREADME.md[m[36m:[m[32m208[m[36m:[m| `[1;31mANGEL_ONE_API_KEY[m`         | Angel One SmartAPI key                   |
+[35mREADME.md[m[36m:[m[32m209[m[36m:[m| `[1;31mANGEL_ONE_CLIENT_ID[m`       | Angel One client code / user ID          |
+[35mREADME.md[m[36m:[m[32m210[m[36m:[m| `[1;31mANGEL_ONE_PASSWORD[m`        | Angel One trading password               |
+[35mREADME.md[m[36m:[m[32m211[m[36m:[m| `[1;31mANGEL_ONE_TOTP_SECRET[m`     | TOTP secret for 2FA (optional)           |
+[35mREADME.md[m[36m:[m[32m244[m[36m:[m[1;31mANGEL_ONE_API_KEY[m=your-api-key
+[35mREADME.md[m[36m:[m[32m245[m[36m:[m[1;31mANGEL_ONE_CLIENT_ID[m=your-client-code
+[35mREADME.md[m[36m:[m[32m246[m[36m:[m[1;31mANGEL_ONE_PASSWORD[m=your-password
+[35mREADME.md[m[36m:[m[32m247[m[36m:[m[1;31mANGEL_ONE_TOTP_SECRET[m=your-totp-secret
+[35mRELEASE_CHECKLIST.md[m[36m:[m[32m111[m[36m:[m      `[1;31mapi_key[m`, `token`, `password`, `pin`, `totp` (and `access_token`/
+[35mRELEASE_NOTES.md[m[36m:[m[32m27[m[36m:[m- Sensitive fields (`[1;31mapi_key[m`, `token`, `password`, `pin`, `totp`,
+[35mSUPPORT.md[m[36m:[m[32m37[m[36m:[msecrets — never paste `TELEGRAM_BOT_TOKEN`, `[1;31mANGEL_ONE_PASSWORD[m`, TOTP secrets,
+[35mUSER_GUIDE.md[m[36m:[m[32m228[m[36m:[m- `notifications.telegram` — `enabled`, `[1;31mbot_token[m`, `chat_id`, alert flags,
+[35mUSER_GUIDE.md[m[36m:[m[32m242[m[36m:[m| `[1;31mANGEL_ONE_API_KEY[m`, `[1;31mANGEL_ONE_CLIENT_ID[m`, `[1;31mANGEL_ONE_PASSWORD[m`, `[1;31mANGEL_ONE_TOTP_SECRET[m` | Broker credentials. |
+[35mconfig/base.yaml[m[36m:[m[32m17[m[36m:[m    - "[1;31mapi_key[m"
+[35mconfig/base.yaml[m[36m:[m[32m122[m[36m:[m  [1;31mapi_key[m: "${[1;31mANGEL_ONE_API_KEY[m}"
+[35mconfig/base.yaml[m[36m:[m[32m123[m[36m:[m  client_code: "${[1;31mANGEL_ONE_CLIENT_ID[m}"
+[35mconfig/base.yaml[m[36m:[m[32m124[m[36m:[m  password: "${[1;31mANGEL_ONE_PASSWORD[m}"
+[35mconfig/base.yaml[m[36m:[m[32m125[m[36m:[m  totp_secret: "${[1;31mANGEL_ONE_TOTP_SECRET[m}"
+[35mconfig/base.yaml[m[36m:[m[32m148[m[36m:[m    [1;31mbot_token[m: "${TELEGRAM_BOT_TOKEN}"
+[35mdocs/CONFIGURATION.md[m[36m:[m[32m20[m[36m:[m[1;31mANGEL_ONE_API_KEY[m=your_[1;31mapi_key[m
+[35mdocs/CONFIGURATION.md[m[36m:[m[32m21[m[36m:[m[1;31mANGEL_ONE_CLIENT_ID[m=your_client_id
+[35mdocs/CONFIGURATION.md[m[36m:[m[32m22[m[36m:[m[1;31mANGEL_ONE_PASSWORD[m=your_password
+[35mdocs/CONFIGURATION.md[m[36m:[m[32m23[m[36m:[m[1;31mANGEL_ONE_TOTP_SECRET[m=your_totp_secret
+[35mdocs/CONFIGURATION.md[m[36m:[m[32m24[m[36m:[mTELEGRAM_BOT_TOKEN=your_[1;31mbot_token[m
+[35mdocs/CONFIGURATION.md[m[36m:[m[32m56[m[36m:[m    [1;31mbot_token[m: "${TELEGRAM_BOT_TOKEN}"

@@ -1,0 +1,17 @@
+# Project Alpha — Development Configuration
+# Overrides base.yaml for local development.
+
+system:
+  mode: "development"
+
+logging:
+  level: "DEBUG"
+  format: "console"
+  output: "both"
+
+execution:
+  broker: "paper"  # Use paper broker in dev
+
+risk:
+  max_daily_loss_pct: 5.0
+  max_drawdown_pct: 25.0

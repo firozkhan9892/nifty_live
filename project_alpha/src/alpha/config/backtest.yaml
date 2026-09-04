@@ -1,0 +1,15 @@
+# Project Alpha — Backtest Configuration
+# Overrides base.yaml for backtesting.
+
+system:
+  mode: "backtest"
+
+logging:
+  level: "INFO"
+  format: "json"
+  output: "file"
+
+execution:
+  broker: "simulator"
+  slippage_model: "atr_based"
+  slippage_fixed_points: 5.0

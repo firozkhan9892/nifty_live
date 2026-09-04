@@ -1,0 +1,200 @@
+# Project Alpha — Base Configuration
+# Shared defaults for all environments. Override in environment-specific files.
+
+system:
+  name: "Project Alpha"
+  version: "0.1.0"
+  mode: "development"
+
+logging:
+  level: "INFO"
+  format: "json"
+  output: "both"
+  file_path: "logs/{mode}/{component}_{date}.log"
+  max_file_size_mb: 500
+  retention_days: 30
+  redact_fields:
+    - "api_key"
+    - "token"
+    - "password"
+    - "pin"
+    - "totp"
+    - "access_token"
+    - "refresh_token"
+
+data:
+  nse:
+    source: "angel_one"
+    symbols:
+      - "NIFTY"
+      - "BANKNIFTY"
+    timeframes:
+      - "1m"
+      - "5m"
+      - "15m"
+      - "1h"
+      - "1d"
+  storage:
+    raw_path: "data/raw/"
+    processed_path: "data/processed/"
+    metadata_db: "data/metadata.db"
+  safety:
+    candle_freshness_seconds: 900
+
+features:
+  momentum:
+    rsi_period: 14
+    macd_fast: 12
+    macd_slow: 26
+    macd_signal: 9
+  volatility:
+    atr_period: 14
+    bollinger_period: 20
+    bollinger_std: 2.0
+  volume:
+    vwap_period: "session"
+    volume_ma_period: 20
+
+risk:
+  max_daily_loss_pct: 3.0
+  max_position_size_lots: 100
+  max_portfolio_exposure_pct: 50.0
+  max_drawdown_pct: 20.0
+  per_trade_risk_pct: 1.0
+  consecutive_loss_reduction: 5
+  max_open_positions: 5
+  cooldown_minutes: 30
+  kill_switch_enabled: true
+  circuit_breaker_drop_pct: 5.0
+  sizing:
+    method: "percent_risk"
+    default_quantity: 1
+    default_capital: 50000.0
+    risk_per_trade_pct: 1.0
+    atr_multiplier: 2.0
+    lot_size: 1
+
+execution:
+  broker: "paper"
+  mode: "paper"
+  order_type: "MARKET"
+  default_product_type: "MIS"
+  default_time_in_force: "DAY"
+  max_retries: 3
+  retry_delay_ms: 100
+  slippage_model: "fixed"
+  slippage_fixed_points: 0.0
+  timeout_seconds: 30
+
+signals:
+  min_confidence: 85.0
+  paper_min_confidence: 60.0
+  dedup_cooldown_minutes: 60
+  adx_period: 14
+  ema_crossover:
+    enabled: true
+    fast_period: 12
+    slow_period: 26
+  rsi_reversion:
+    enabled: true
+    period: 14
+    oversold: 30
+    overbought: 70
+  breakout:
+    enabled: true
+    lookback: 20
+    volume_factor: 1.5
+  vwap_trend:
+    enabled: true
+    min_bars: 5
+    deviation_pct: 0.5
+  indicator_alignment:
+    enabled: true
+    min_adx: 15.0
+    min_vol_ratio: 0.8
+  ml:
+    enabled: false
+    model_id: "5e6a9948dd674ccbb10264eb7073af48"
+    confidence_threshold: 60.0
+
+signal_quality:
+  sl_atr_multiplier: 1.5
+  target_rr_ratio: 2.0
+  target2_rr_ratio: 3.5
+  target3_rr_ratio: 5.0
+  trail_enabled: true
+  trail_activation_atr: 1.0
+  trail_distance_atr: 2.0
+  use_target2_when_in_profit: true
+
+angel_one:
+  api_key: "${ANGEL_ONE_API_KEY}"
+  client_code: "${ANGEL_ONE_CLIENT_ID}"
+  password: "${ANGEL_ONE_PASSWORD}"
+  totp_secret: "${ANGEL_ONE_TOTP_SECRET}"
+  twofa_type: "totp"
+  enable_live_trading: false
+  exchange: "NSE"
+  product_type: "MIS"
+  variety: "NORMAL"
+  api_min_interval_seconds: 2.0
+  api_max_wait_seconds: 30.0
+  session_refresh_margin_seconds: 300.0
+  rate_limit_backoff_seconds: 5.0
+  rate_limit_backoff_max_seconds: 120.0
+  login_backoff_seconds: 60.0
+  login_backoff_max_seconds: 300.0
+  symbol_mapping_csv: "config/angel_one_symbols.csv"
+
+upstox:
+  api_key: "${UPSTOX_API_KEY}"
+  api_secret: "${UPSTOX_CLIENT_SECRET}"
+  analytics_token: "${UPSTOX_ANALYTICS_TOKEN}"
+  access_token: "${UPSTOX_ACCESS_TOKEN}"
+  exchange: "NSE"
+  enabled: true
+
+failover:
+  enabled: true
+  auto_market_data_failover: true
+  auto_order_failover: false
+  rate_limit_threshold: 3
+  failure_threshold: 3
+  cooldown_seconds: 30.0
+  recovery_check_seconds: 15.0
+  max_cooldown_seconds: 300.0
+
+backtest:
+  start_date: ""
+  end_date: ""
+  initial_capital: 1000000.0
+  symbols:
+    - "NIFTY"
+  timeframe: "1d"
+  commission_pct: 0.0
+  commission_fixed: 0.0
+  slippage_points: 0.0
+  risk_free_rate: 0.05
+
+state:
+  state_dir: "data/state"
+
+notifications:
+  telegram:
+    enabled: true
+    chat_id: "${TELEGRAM_CHAT_ID}"
+    bot_token: "${TELEGRAM_BOT_TOKEN}"
+    alert_levels:
+      - "CRITICAL"
+      - "WARNING"
+
+operational:
+  enabled: true
+  broker_failure_threshold: 3
+  broker_failure_window_seconds: 300.0
+  unresolved_orders_threshold: 5
+  reconcile_failure_threshold: 3
+  alert_cooldown_seconds: 300.0
+  alert_dedup_seconds: 600.0
+  recovery_alert_enabled: true
+  heartbeat_enabled: true

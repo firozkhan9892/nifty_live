@@ -1,0 +1,73 @@
+# Project Alpha — .gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.so
+*.egg
+
+# Virtual environment
+.venv/
+venv/
+env/
+node_modules/
+
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+~$*
+
+# Data
+data/raw/
+data/processed/
+data/metadata.db
+data/backtest_results.json
+
+# Logs
+logs/
+
+# Models (local ML artifacts)
+models/
+
+# Reports (generated)
+reports/
+*.html
+
+# Testing
+.pytest_cache/
+.coverage
+coverage/
+htmlcov/
+*.coverage.*
+
+# Ruff
+.ruff_cache/
+
+# Mypy
+.mypy_cache/
+
+# UV
+uv.lock
+
+# Backtest output
+_btest_audit/
+
+# Frontend
+frontend/node_modules/
+frontend/.next/

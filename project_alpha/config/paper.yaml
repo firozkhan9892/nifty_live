@@ -1,0 +1,13 @@
+# Project Alpha — Paper Trading Configuration
+# Overrides base.yaml for paper trading.
+
+system:
+  mode: "paper"
+
+logging:
+  level: "INFO"
+  format: "json"
+  output: "both"
+
+execution:
+  broker: "paper"

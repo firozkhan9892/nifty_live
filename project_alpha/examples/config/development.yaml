@@ -1,0 +1,32 @@
+# Project Alpha — Development Configuration
+
+# Copy this to config/development.yaml and customise.
+# This file is for local development — no real secrets required.
+
+system:
+  mode: "development"
+
+logging:
+  level: "DEBUG"
+  format: "console"
+  output: "stdout"
+
+execution:
+  broker: "paper"
+  mode: "paper"
+
+risk:
+  max_daily_loss_pct: 5.0
+  max_position_size_lots: 10
+  max_open_positions: 3
+
+notifications:
+  telegram:
+    enabled: false
+
+angel_one:
+  enable_live_trading: false
+  api_key: ""
+  client_code: ""
+  password: ""
+  totp_secret: ""
